@@ -50,3 +50,7 @@ profile.cov
 logs/
 
 tests/spec-tests/
+
+# PDOGE fork: built binary and local test-network data (never commit)
+/geth
+/test/net/

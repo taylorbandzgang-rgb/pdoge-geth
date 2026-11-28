@@ -895,6 +895,17 @@ func (err *ConfigCompatError) Error() string {
 //
 // Rules is a one time interface meaning that it shouldn't be used in between transition
 // phases.
+// CliqueSignersPrecompileBlock is the block number at which the
+// chain-specific Clique signer precompile (address 0x100) activates.
+// Before this block the precompile is inert: calls to 0x100 behave as
+// calls to an empty account, and the address is not listed by
+// ActivePrecompiles. At and after this block it answers isSigner/signers
+// from the Clique snapshot. This is the single place that sets the
+// activation block for the live chain; the test build temporarily lowers
+// it (see the fork README). It is a var (not a const) because big.Int
+// values cannot be constants.
+var CliqueSignersPrecompileBlock = big.NewInt(100000)
+
 type Rules struct {
 	ChainID                                                 *big.Int
 	IsHomestead, IsEIP150, IsEIP155, IsEIP158               bool
@@ -902,6 +913,10 @@ type Rules struct {
 	IsBerlin, IsLondon                                      bool
 	IsMerge, IsShanghai, IsCancun, IsPrague                 bool
 	IsVerkle                                                bool
+	// IsCliqueSigners is true once the Clique signer precompile (0x100)
+	// has activated (block >= CliqueSignersPrecompileBlock). It is a
+	// chain-specific fork flag, not an EIP.
+	IsCliqueSigners bool
 }
 
 // Rules ensures c's ChainID is not nil.
@@ -929,5 +944,6 @@ func (c *ChainConfig) Rules(num *big.Int, isMerge bool, timestamp uint64) Rules 
 		IsCancun:         isMerge && c.IsCancun(num, timestamp),
 		IsPrague:         isMerge && c.IsPrague(num, timestamp),
 		IsVerkle:         isMerge && c.IsVerkle(num, timestamp),
+		IsCliqueSigners:  num != nil && num.Cmp(CliqueSignersPrecompileBlock) >= 0,
 	}
 }

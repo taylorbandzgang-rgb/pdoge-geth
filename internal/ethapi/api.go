@@ -1048,6 +1048,8 @@ func (diff *BlockOverrides) Apply(blockCtx *vm.BlockContext) {
 type ChainContextBackend interface {
 	Engine() consensus.Engine
 	HeaderByNumber(context.Context, rpc.BlockNumber) (*types.Header, error)
+	HeaderByHash(context.Context, common.Hash) (*types.Header, error)
+	ChainConfig() *params.ChainConfig
 }
 
 // ChainContext is an implementation of core.ChainContext. It's main use-case
@@ -1056,6 +1058,11 @@ type ChainContext struct {
 	b   ChainContextBackend
 	ctx context.Context
 }
+
+// ChainContext implements consensus.ChainHeaderReader (verified at compile
+// time) so consensus engines can look up snapshots when building an EVM
+// block context — notably Clique, for the signer-set precompile.
+var _ consensus.ChainHeaderReader = (*ChainContext)(nil)
 
 // NewChainContext creates a new ChainContext object.
 func NewChainContext(ctx context.Context, backend ChainContextBackend) *ChainContext {
@@ -1074,6 +1081,55 @@ func (context *ChainContext) GetHeader(hash common.Hash, number uint64) *types.H
 		return nil
 	}
 	return header
+}
+
+// Config returns the chain configuration. It is part of the
+// consensus.ChainHeaderReader interface, which this ChainContext now
+// implements so consensus engines (notably Clique, for the signer-set
+// precompile) can look up snapshots when building an EVM block context.
+func (context *ChainContext) Config() *params.ChainConfig {
+	return context.b.ChainConfig()
+}
+
+// CurrentHeader returns the current header. It is part of the
+// consensus.ChainHeaderReader interface. It is derived from the latest
+// block number, since the backend interface does not expose a dedicated
+// current-header accessor.
+func (context *ChainContext) CurrentHeader() *types.Header {
+	header, err := context.b.HeaderByNumber(context.ctx, rpc.LatestBlockNumber)
+	if err != nil {
+		return nil
+	}
+	return header
+}
+
+// GetHeaderByNumber returns the header for a block number. It is part of
+// the consensus.ChainHeaderReader interface.
+func (context *ChainContext) GetHeaderByNumber(number uint64) *types.Header {
+	header, err := context.b.HeaderByNumber(context.ctx, rpc.BlockNumber(number))
+	if err != nil {
+		return nil
+	}
+	return header
+}
+
+// GetHeaderByHash returns the header for a block hash. It is part of the
+// consensus.ChainHeaderReader interface.
+func (context *ChainContext) GetHeaderByHash(hash common.Hash) *types.Header {
+	header, err := context.b.HeaderByHash(context.ctx, hash)
+	if err != nil {
+		return nil
+	}
+	return header
+}
+
+// GetTd returns the total difficulty for a block. It is part of the
+// consensus.ChainHeaderReader interface. It is not used by the Clique
+// snapshot lookup (which only needs GetHeader/GetHeaderByNumber), so it
+// returns nil; the backend interface does not expose a total-difficulty
+// accessor.
+func (context *ChainContext) GetTd(hash common.Hash, number uint64) *big.Int {
+	return nil
 }
 
 func doCall(ctx context.Context, b Backend, args TransactionArgs, state *state.StateDB, header *types.Header, overrides *StateOverride, blockOverrides *BlockOverrides, timeout time.Duration, globalGasCap uint64) (*core.ExecutionResult, error) {

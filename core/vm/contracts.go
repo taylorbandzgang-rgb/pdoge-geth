@@ -149,18 +149,30 @@ func init() {
 
 // ActivePrecompiles returns the precompiles enabled with the current configuration.
 func ActivePrecompiles(rules params.Rules) []common.Address {
+	var addrs []common.Address
 	switch {
 	case rules.IsCancun:
-		return PrecompiledAddressesCancun
+		addrs = PrecompiledAddressesCancun
 	case rules.IsBerlin:
-		return PrecompiledAddressesBerlin
+		addrs = PrecompiledAddressesBerlin
 	case rules.IsIstanbul:
-		return PrecompiledAddressesIstanbul
+		addrs = PrecompiledAddressesIstanbul
 	case rules.IsByzantium:
-		return PrecompiledAddressesByzantium
+		addrs = PrecompiledAddressesByzantium
 	default:
-		return PrecompiledAddressesHomestead
+		addrs = PrecompiledAddressesHomestead
 	}
+	// The Clique signer precompile is chain-specific and activates at
+	// params.CliqueSignersPrecompileBlock. Before that block it is not
+	// listed here, so calls to 0x100 behave as calls to an empty account.
+	// A fresh slice is built so the package-level address lists are never
+	// mutated.
+	out := make([]common.Address, 0, len(addrs)+1)
+	out = append(out, addrs...)
+	if rules.IsCliqueSigners {
+		out = append(out, CliqueSignerPrecompileAddress)
+	}
+	return out
 }
 
 // RunPrecompiledContract runs and evaluates the output of a precompiled contract.
@@ -176,6 +188,112 @@ func RunPrecompiledContract(p PrecompiledContract, input []byte, suppliedGas uin
 	suppliedGas -= gasCost
 	output, err := p.Run(input)
 	return output, suppliedGas, err
+}
+
+// CliqueSignerPrecompileAddress is the address of the Clique signer
+// precompile. It is a custom, chain-specific precompile (not an EIP) that
+// lets a contract ask whether an address is a current Clique validator.
+// It lives at 0x100, well clear of the standard precompiles (0x01-0x0a)
+// and the EIP-2537 BLS range (0x0a-0x12).
+var CliqueSignerPrecompileAddress = common.BytesToAddress([]byte{1, 0})
+
+var (
+	// isSignerSelector is the first 4 bytes of keccak256("isSigner(address)").
+	isSignerSelector = [4]byte{0x7d, 0xf7, 0x3e, 0x27}
+	// signersSelector is the first 4 bytes of keccak256("signers()").
+	signersSelector = [4]byte{0x46, 0xf0, 0x97, 0x5a}
+
+	errCliqueInvalidInput = errors.New("invalid input for Clique signer precompile")
+)
+
+// cliqueSignerCallKind distinguishes the two queries the Clique signer
+// precompile answers.
+type cliqueSignerCallKind int
+
+const (
+	cliqueCallInvalid cliqueSignerCallKind = iota
+	cliqueCallSigners
+	cliqueCallIsSigner
+)
+
+// parseCliqueSignerInput decodes a call to the Clique signer precompile.
+// Two call forms are accepted for each query:
+//
+//   - isSigner: a raw 20-byte address, or the 4-byte isSigner(address)
+//     selector followed by a 32-byte ABI-encoded address.
+//   - signers: empty input, or the 4-byte signers() selector.
+//
+// Anything else is an invalid call.
+func parseCliqueSignerInput(input []byte) (cliqueSignerCallKind, common.Address) {
+	switch {
+	case len(input) == 0:
+		return cliqueCallSigners, common.Address{}
+	case len(input) == 4 && [4]byte(input) == signersSelector:
+		return cliqueCallSigners, common.Address{}
+	case len(input) == 20:
+		return cliqueCallIsSigner, common.BytesToAddress(input)
+	case len(input) == 36 && [4]byte(input[:4]) == isSignerSelector:
+		// ABI-encoded address: right-aligned in the 32-byte word.
+		return cliqueCallIsSigner, common.BytesToAddress(input[16:36])
+	default:
+		return cliqueCallInvalid, common.Address{}
+	}
+}
+
+// encodeCliqueSigners ABI-encodes a list of addresses as address[]:
+// a 32-byte offset (0x20), a 32-byte length, then each address
+// right-aligned in its own 32-byte word.
+func encodeCliqueSigners(signers []common.Address) []byte {
+	out := make([]byte, 0, 64+32*len(signers))
+	out = append(out, common.LeftPadBytes(big.NewInt(32).Bytes(), 32)...)
+	out = append(out, common.LeftPadBytes(big.NewInt(int64(len(signers))).Bytes(), 32)...)
+	for _, s := range signers {
+		out = append(out, common.LeftPadBytes(s.Bytes(), 32)...)
+	}
+	return out
+}
+
+// cliqueSigners is the Clique signer precompile. It answers two queries
+// against the authorized Clique signer set in effect for the current block
+// (the snapshot at the block's parent, carried in the block context):
+//
+//   - isSigner(address): 1 byte out, 0x01 if the address is a current
+//     signer, 0x00 otherwise.
+//   - signers(): ABI-encoded address[] out.
+//
+// If the signer set is unknown (nil, e.g. a non-Clique chain or a block
+// context built without one), isSigner returns 0x00 and signers returns an
+// empty list. The precompile is read-only and never modifies state.
+type cliqueSigners struct {
+	signers []common.Address
+}
+
+func (c *cliqueSigners) RequiredGas(input []byte) uint64 {
+	// Flat 3000 gas for an isSigner lookup. For signers() the cost grows
+	// with the number of signers returned (1000 gas each) to cover the
+	// output size.
+	kind, _ := parseCliqueSignerInput(input)
+	if kind == cliqueCallSigners {
+		return 3000 + 1000*uint64(len(c.signers))
+	}
+	return 3000
+}
+
+func (c *cliqueSigners) Run(input []byte) ([]byte, error) {
+	kind, addr := parseCliqueSignerInput(input)
+	switch kind {
+	case cliqueCallSigners:
+		return encodeCliqueSigners(c.signers), nil
+	case cliqueCallIsSigner:
+		for _, s := range c.signers {
+			if s == addr {
+				return []byte{0x01}, nil
+			}
+		}
+		return []byte{0x00}, nil
+	default:
+		return nil, errCliqueInvalidInput
+	}
 }
 
 // ECRECOVER implemented as a native contract.

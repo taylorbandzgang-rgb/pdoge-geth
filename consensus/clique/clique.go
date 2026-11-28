@@ -214,6 +214,32 @@ func (c *Clique) Author(header *types.Header) (common.Address, error) {
 	return ecrecover(header, c.signatures)
 }
 
+// SignersAt returns the authorized Clique signer set in effect for the block
+// described by header, sorted in ascending address order. The signer set is
+// taken from the snapshot at the header's parent, which is the set in force
+// when the block's transactions execute (votes cast in the block itself only
+// take effect from the next block). It returns nil if the snapshot cannot be
+// built (e.g. a missing ancestor).
+//
+// This is the hook the EVM uses to feed the current signer set to the Clique
+// signer precompile (see core/vm/contracts.go), so a contract can ask whether
+// an address is a current validator.
+func (c *Clique) SignersAt(chain consensus.ChainHeaderReader, header *types.Header) []common.Address {
+	number := header.Number.Uint64()
+	var snap *Snapshot
+	var err error
+	if number == 0 {
+		// Genesis: the snapshot is the genesis signers themselves.
+		snap, err = c.snapshot(chain, 0, header.Hash(), nil)
+	} else {
+		snap, err = c.snapshot(chain, number-1, header.ParentHash, nil)
+	}
+	if err != nil {
+		return nil
+	}
+	return snap.signers()
+}
+
 // VerifyHeader checks whether a header conforms to the consensus rules.
 func (c *Clique) VerifyHeader(chain consensus.ChainHeaderReader, header *types.Header) error {
 	return c.verifyHeader(chain, header, nil)

@@ -38,6 +38,19 @@ type (
 )
 
 func (evm *EVM) precompile(addr common.Address) (PrecompiledContract, bool) {
+	// The Clique signer precompile is a chain-specific precompile, not a
+	// fork-gated EIP one, so it is not in the static precompile maps. It
+	// is gated on the hard-fork activation block instead: it only
+	// intercepts 0x100 once the block's rules say the precompile is
+	// active (block >= params.CliqueSignersPrecompileBlock). Before
+	// activation the address falls through to the static maps (where it
+	// is absent), so calls to it behave as calls to an empty account.
+	// It is also stateful per block: it answers from the signer set in
+	// effect for this block (carried in the block context), so it is
+	// constructed fresh here instead of living in the static maps.
+	if addr == CliqueSignerPrecompileAddress && evm.chainRules.IsCliqueSigners {
+		return &cliqueSigners{signers: evm.Context.Signers}, true
+	}
 	var precompiles map[common.Address]PrecompiledContract
 	switch {
 	case evm.chainRules.IsCancun:
@@ -75,6 +88,15 @@ type BlockContext struct {
 	BaseFee     *big.Int       // Provides information for BASEFEE (0 if vm runs with NoBaseFee flag and 0 gas price)
 	BlobBaseFee *big.Int       // Provides information for BLOBBASEFEE (0 if vm runs with NoBaseFee flag and 0 blob gas price)
 	Random      *common.Hash   // Provides information for PREVRANDAO
+
+	// Signers is the authorized Clique signer set in effect for this block
+	// (the snapshot at the block's parent), sorted in ascending address
+	// order. It is populated by core.NewEVMBlockContext when the consensus
+	// engine is Clique and left nil otherwise (including on non-Clique
+	// chains). The Clique signer precompile reads it to answer
+	// isSigner/signers queries. A nil value means "no signer set known",
+	// which the precompile treats as an empty set.
+	Signers []common.Address
 }
 
 // TxContext provides the EVM with information about a transaction.

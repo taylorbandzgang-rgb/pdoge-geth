@@ -37,6 +37,34 @@ type ChainContext interface {
 	GetHeader(common.Hash, uint64) *types.Header
 }
 
+// signerLister is implemented by consensus engines that can report the
+// authorized signer set in effect for a block (currently only Clique).
+// NewEVMBlockContext uses it to feed the signer set to the EVM so the
+// Clique signer precompile can answer isSigner/signers queries.
+type signerLister interface {
+	SignersAt(chain consensus.ChainHeaderReader, header *types.Header) []common.Address
+}
+
+// beaconWrapper is implemented by consensus engines that wrap another engine
+// (the Beacon engine wraps the eth1 engine, e.g. Clique, in geth 1.13).
+// The wrapped inner engine is the one that knows the signer set.
+type beaconWrapper interface {
+	InnerEngine() consensus.Engine
+}
+
+// unwrapEngine returns the innermost consensus engine, unwrapping any
+// Beacon wrapper around it.
+func unwrapEngine(engine consensus.Engine) consensus.Engine {
+	for engine != nil {
+		if wrapper, ok := engine.(beaconWrapper); ok {
+			engine = wrapper.InnerEngine()
+			continue
+		}
+		break
+	}
+	return engine
+}
+
 // NewEVMBlockContext creates a new context for use in the EVM.
 func NewEVMBlockContext(header *types.Header, chain ChainContext, author *common.Address) vm.BlockContext {
 	var (
@@ -61,7 +89,7 @@ func NewEVMBlockContext(header *types.Header, chain ChainContext, author *common
 	if header.Difficulty.Cmp(common.Big0) == 0 {
 		random = &header.MixDigest
 	}
-	return vm.BlockContext{
+	blockContext := vm.BlockContext{
 		CanTransfer: CanTransfer,
 		Transfer:    Transfer,
 		GetHash:     GetHashFn(header, chain),
@@ -74,6 +102,21 @@ func NewEVMBlockContext(header *types.Header, chain ChainContext, author *common
 		GasLimit:    header.GasLimit,
 		Random:      random,
 	}
+	// If the consensus engine can report the authorized signer set (Clique),
+	// attach it so the Clique signer precompile can answer queries. This is
+	// best-effort: on a non-Clique chain, or when the chain cannot provide
+	// headers (e.g. a minimal ChainContext in tests), Signers stays nil and
+	// the precompile answers as if the signer set were empty.
+	// Note: geth wraps the eth1 engine (Clique) in a Beacon engine, so the
+	// engine is unwrapped first to reach the Clique engine underneath.
+	if engine := unwrapEngine(chain.Engine()); engine != nil {
+		if lister, ok := engine.(signerLister); ok {
+			if reader, ok := chain.(consensus.ChainHeaderReader); ok {
+				blockContext.Signers = lister.SignersAt(reader, header)
+			}
+		}
+	}
+	return blockContext
 }
 
 // NewEVMTxContext creates a new transaction context for a single transaction.
