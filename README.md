@@ -9,12 +9,21 @@ signer set from the Clique consensus engine into the EVM and exposes it
 through a precompile at a reserved address.
 
 **Status: built and tested locally, precompile gated to a hard fork at
-block 100000. NOT deployed to the live chain.** The live chain is at
-block ~8,700 (checked 2026-11-28), so block 100000 is about 5 days out
-at 5 seconds per block. Using it on the live chain still needs every
-node to upgrade to this binary before block 100000 (see "What is still
+block 15000. NOT deployed to the live chain.** The live chain is at
+block ~10,271 (checked 2026-11-28), so block 15000 is about 6–7 hours
+out at 5 seconds per block. Using it on the live chain still needs every
+node to upgrade to this binary before block 15000 (see "What is still
 needed" below). Nothing in this directory touches the live chain, the
 GCE VM, or any live service.
+
+**Activation was rushed:** the gate was originally set to block 100000
+(~5 days out) to leave time for node upgrades. On 2026-11-28 Domenic
+asked to rush it, so the activation was lowered to block 15000. The
+binary the VM currently runs is the old 100000 build — **every node
+must be upgraded to this new 15000 build before block 15000**, or the
+precompile will not activate on that node (and a node on the old build
+would compute different results from a node on the new build once a
+contract calls `0x100` after 15000).
 
 ## The precompile
 
@@ -76,15 +85,15 @@ function signers() public view returns (address[] memory) {
 
 A full example contract is in `test/CliqueSignersTest.sol`.
 
-## Hard-fork activation (block 100000)
+## Hard-fork activation (block 15000)
 
-The precompile is gated to a hard fork at block **100000**. Before that
+The precompile is gated to a hard fork at block **15000**. Before that
 block it is inert; at and after it, it is live.
 
 ### How the gating is implemented
 
 A single named activation value, `params.CliqueSignersPrecompileBlock`
-(`params/config.go`, currently `big.NewInt(100000)`), drives the whole
+(`params/config.go`, currently `big.NewInt(15000)`), drives the whole
 gate through geth's normal fork-rule mechanism:
 
 - `params/config.go` — a new `IsCliqueSigners bool` field on the `Rules`
@@ -124,7 +133,7 @@ The gating was tested with a **test build** whose activation was
 temporarily lowered to block **10** (same constant, same code path —
 only the number changed), so a fresh test network crossed it in under a
 minute. That test binary was deleted after the test; the binary built from this
-source is the **final** build with the constant restored to `100000` (verified by reading the source before the final
+source is the **final** build with the constant restored to `15000` (verified by reading the source before the final
 build and by testing that the precompile is inert at low blocks on the
 final binary).
 
@@ -154,7 +163,7 @@ Test build (activation 10), fresh 2-node Clique network, script
   re-run against the same test network after activation: **ALL 22
   CHECKS PASSED**, confirming no regression from the gating.
 
-Final binary (activation 100000), fresh 2-node Clique network, script
+Final binary (activation 15000), fresh 2-node Clique network, script
 `test/test-gating.js` (mode `inert-only`):
 
 - **Inert at low blocks (1–5):** raw calls return `0x`; wrapper
@@ -163,8 +172,31 @@ Final binary (activation 100000), fresh 2-node Clique network, script
   (1 → 5); node2 stays in sync with node1 (both at block 5). All
   inert checks passed. This confirms the final binary (the one that
   would go on the live chain) has the precompile inert well before
-  block 100000, and that normal contracts, sealing, and sync are
+  block 15000, and that normal contracts, sealing, and sync are
   unaffected by the gating.
+
+### Re-test results after rushing activation to 15000 (2026-11-28)
+
+The activation was lowered from 100000 to 15000 and the gating was
+re-tested the same way. Live chain height at the time was 10,271
+(`0x281f`), so 15000 is ~4,729 blocks out (~6–7 hours at 5s/block).
+
+- Test build (activation 10), fresh 2-node Clique network,
+  `test/test-gating.js` (mode `full`): inert phase (blocks 1–9) all
+  checks passed; activation crossed at block 10; live phase all checks
+  passed (isSigner true/false, signers() returns the 2 signers sorted,
+  selector forms agree, raw calls `0x01`/`0x00`, `checkInTx` records
+  correctly, `Counter` works, blocks kept sealing to block 13).
+  **GATING CHECKS ALL PASSED.**
+- The 22-check suite (`test/test-precompile.js`) was then re-run on
+  the same network after activation: **ALL 22 CHECKS PASSED**,
+  confirming no regression from the activation change.
+- Final binary (activation 15000), fresh 2-node Clique network,
+  `test/test-gating.js` (mode `inert-only`): inert at low blocks
+  (1–5), all checks passed (see above). The test binary (activation
+  10) was deleted after the test. Final binary md5
+  `1fe43e7c8395b5d53e5e758b0eebb90e` (was
+  `8d93b94b916f84a13a7b7b4e8a90a23e` for the 100000 build).
 
 Two test-harness fixes made during this round (not consensus changes):
 the test network script now peers node2 to node1 via IPC (`admin.addPeer`
@@ -375,14 +407,15 @@ design is correct in this respect.
 ## What is still needed before the live chain can use it
 
 1. **~~A hard fork activation block~~ — DONE.** The precompile is gated
-   to block 100000 (see "Hard-fork activation" above). The live chain
-   is at ~8,700, so there are about 5 days to upgrade every node before
-   the gate opens. If the chain passes 100000 before the upgrade, the
+   to block 15000 (see "Hard-fork activation" above). The live chain
+   is at ~10,271, so there are about 6–7 hours to upgrade every node before
+   the gate opens. If the chain passes 15000 before the upgrade, the
    precompile simply stays inert on old nodes and goes live on upgraded
    ones — but a node on stock geth would compute different results for
    a contract calling `0x100` and fork off, so the upgrade must happen
    before any contract starts using it (in practice, before block
-   100000).
+   15000). **The VM currently runs the old 100000 build and must be
+   upgraded to this new 15000 build before block 15000.**
 2. **Every node must run the fork.** All validators (and any full node
    that executes transactions) must run this forked binary. A node on
    stock geth would compute different results for a contract that calls
@@ -401,9 +434,10 @@ design is correct in this respect.
 5. **~~Re-test after gating~~ — DONE.** See "Hard-fork activation /
    Re-test results" above: the gating was verified inert before and live
    after activation on a test build, the full 22-check suite re-passed
-   after activation, and the final binary (activation 100000) was
+   after activation, and the final binary (activation 15000) was
    verified inert at low blocks with normal contracts, sealing, and
-   sync unaffected.
+   sync unaffected. Re-tested again after rushing activation from
+   100000 to 15000 (2026-11-28): same results, no regression.
 
 ## Files
 
@@ -426,5 +460,5 @@ design is correct in this respect.
     package.json           Test dependencies (ethers v6)
 ```
 The built binary (`./geth`, 1.13.15-stable + gated precompile,
-activation block 100000) is intentionally not committed; build it
+activation block 15000) is intentionally not committed; build it
 with the command in "Build" above.

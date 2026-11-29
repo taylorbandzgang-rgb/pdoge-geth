@@ -904,7 +904,7 @@ func (err *ConfigCompatError) Error() string {
 // activation block for the live chain; the test build temporarily lowers
 // it (see the fork README). It is a var (not a const) because big.Int
 // values cannot be constants.
-var CliqueSignersPrecompileBlock = big.NewInt(100000)
+var CliqueSignersPrecompileBlock = big.NewInt(15000)
 
 type Rules struct {
 	ChainID                                                 *big.Int
