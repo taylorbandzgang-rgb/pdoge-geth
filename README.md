@@ -23,7 +23,11 @@ binary the VM currently runs is the old 100000 build — **every node
 must be upgraded to this new 15000 build before block 15000**, or the
 precompile will not activate on that node (and a node on the old build
 would compute different results from a node on the new build once a
-contract calls `0x100` after 15000).
+contract calls `0x100` after 15000). The 15000 binary is **statically
+linked** (`CGO_ENABLED=0`, md5 `ed276d25d59930a7c9873c7f6ac0ae15`) so it
+runs on the VM's Ubuntu 22.04 / glibc 2.35 — the first 15000 build was
+dynamically linked and required GLIBC_2.38, which the VM does not have
+(see "Static rebuild" below).
 
 ## The precompile
 
@@ -194,9 +198,26 @@ re-tested the same way. Live chain height at the time was 10,271
 - Final binary (activation 15000), fresh 2-node Clique network,
   `test/test-gating.js` (mode `inert-only`): inert at low blocks
   (1–5), all checks passed (see above). The test binary (activation
-  10) was deleted after the test. Final binary md5
-  `1fe43e7c8395b5d53e5e758b0eebb90e` (was
-  `8d93b94b916f84a13a7b7b4e8a90a23e` for the 100000 build).
+  10) was deleted after the test.
+
+### Static rebuild of the 15000 binary (2026-11-28)
+
+The first 15000 binary (md5 `1fe43e7c8395b5d53e5e758b0eebb90e`) was
+dynamically linked and required GLIBC_2.38, but the VM runs Ubuntu
+22.04 with glibc 2.35, so it could not run there at all — the VM
+upgrade was stopped before installing it, and the chain kept sealing
+safely on the old 100000 build. The binary was rebuilt from the same
+source (commit `bd4e9d8`, no code change) with `CGO_ENABLED=0`, so it
+is now **statically linked** (`ldd` reports "not a dynamic
+executable") and runs on Ubuntu 22.04 / glibc 2.35. `geth version`
+reports Geth 1.13.15-stable, commit `bd4e9d8b`, and a dev-mode smoke
+test confirmed it starts and serves HTTP. No code changed, so the
+22-check suite and gating test were not re-run. Final static binary
+md5 `ed276d25d59930a7c9873c7f6ac0ae15` (was
+`1fe43e7c8395b5d53e5e758b0eebb90e` for the dynamic 15000 build,
+`8d93b94b916f84a13a7b7b4e8a90a23e` for the 100000 build). Anyone
+building from source for Ubuntu 22.04 should build with
+`CGO_ENABLED=0`.
 
 Two test-harness fixes made during this round (not consensus changes):
 the test network script now peers node2 to node1 via IPC (`admin.addPeer`
